@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Miracast Bridge</string>
+
+    <string name="receivers">Screens nearby</string>
+    <string name="none_found">None yet. Open screen mirroring on the TV, or “Wireless Display” on the PC.</string>
+    <string name="over_lan">On this network</string>
+    <string name="over_wifi_direct">Wi-Fi Direct</string>
+    <string name="enter_address">Enter an address</string>
+    <string name="address_hint">192.168.1.20</string>
+    <string name="address_invalid">That is not an address or a device name</string>
+    <string name="connect">Connect</string>
+    <string name="cancel">Cancel</string>
+
+    <string name="connecting_to">Connecting to %1$s</string>
+    <string name="step_reaching">Reaching the screen…</string>
+    <string name="step_waiting">Waiting for the screen to answer. It may be asking for permission.</string>
+    <string name="step_negotiating">Agreeing on a picture format…</string>
+    <string name="casting_to">Casting to %1$s</string>
+    <string name="disconnect">Disconnect</string>
+
+    <string name="wifi_direct">Wi-Fi Direct</string>
+    <string name="wifi_direct_on">On. Wi-Fi Direct screens show up above when they are ready.</string>
+    <string name="wifi_direct_off">Most TVs only use Wi-Fi Direct. Android reserves one setting it needs, so turn it on once each time Wi-Fi or this app restarts.</string>
+    <string name="wifi_direct_unavailable">Turn on Wi-Fi to use it.</string>
+    <string name="wifi_direct_working">Turning it on…</string>
+    <string name="wifi_direct_failed">Did not work: %1$s.</string>
+    <string name="use_shizuku">Turn on with Shizuku</string>
+    <string name="use_root">Turn on with root</string>
+    <string name="use_adb">Turn on from a computer</string>
+    <string name="adb_title">Turn on from a computer</string>
+    <string name="adb_text">With USB debugging on, keep this app open and run this on the computer:\n\n%1$s</string>
+    <string name="copy">Copy</string>
+
+    <string name="picture">Picture</string>
+    <string name="sound">Send sound</string>
+    <string name="sound_note">Sound keeps playing on the phone too. Turn its volume down if that bothers you.</string>
+    <string-array name="qualities">
+        <item>1080p, 30 fps</item>
+        <item>1080p, 60 fps</item>
+        <item>720p, 30 fps</item>
+        <item>720p, 60 fps</item>
+    </string-array>
+
+    <string name="copy_log">Copy log</string>
+    <string name="nearby_denied">Without the “Nearby devices” permission only the address option works.</string>
+
+    <string name="notification_channel">Casting</string>
+    <string name="notification_title">Casting to %1$s</string>
+</resources>
