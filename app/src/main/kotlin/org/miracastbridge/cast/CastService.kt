@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.media.projection.MediaProjection
@@ -49,14 +51,17 @@ class CastService : Service() {
         val projection = getSystemService(MediaProjectionManager::class.java).getMediaProjection(intent.getIntExtra(EXTRA_RESULT, 0), consent)
             ?: return stopSelf()
         projection.registerCallback(object : MediaProjection.Callback() {
-            // The user used the system's stop button, or the phone was locked.
             override fun onStop() {
+                val session = session ?: return // The cast is over and this is only the echo of our own stop().
                 CastLog.add("Android ended the screen capture")
-                session?.stop()
+                session.stop(getString(R.string.capture_ended))
             }
         }, Handler(Looper.getMainLooper()))
 
-        // Android ends screen capture when the phone locks, so do not let the screen time out while casting.
+        // A dark screen has nothing to show, and the phone may fall asleep in the middle of the stream. Recent
+        // versions end the capture themselves, but only if there is a lock screen.
+        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        // So do not let the screen time out while casting.
         @Suppress("DEPRECATION") // The modern way needs a window, and the user is usually in another app.
         screenLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "miracastbridge:cast").apply { acquire(MAX_CAST_MS) }
@@ -66,6 +71,14 @@ class CastService : Service() {
             app.castState = CastState.Idle(message)
             stopSelf()
         }.also { it.start() }
+    }
+
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            // Stay awake long enough to tell the receiver.
+            getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "miracastbridge:goodbye").acquire(GOODBYE_MS)
+            session?.stop(getString(R.string.capture_ended))
+        }
     }
 
     private fun notification(receiverName: String): Notification {
@@ -82,7 +95,10 @@ class CastService : Service() {
     }
 
     override fun onDestroy() {
-        screenLock?.let { if (it.isHeld) it.release() }
+        screenLock?.let {
+            unregisterReceiver(screenOff)
+            if (it.isHeld) it.release()
+        }
         session?.stop()
     }
 
@@ -96,6 +112,7 @@ class CastService : Service() {
         private const val CHANNEL = "cast"
         private const val NOTIFICATION = 1
         private const val MAX_CAST_MS = 12 * 60 * 60 * 1000L
+        private const val GOODBYE_MS = 5_000L
 
         /** Same process, so this does not have to go through the intent. */
         private var pending: Request? = null

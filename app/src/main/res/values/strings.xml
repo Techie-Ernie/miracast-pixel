@@ -4,7 +4,7 @@
 
     <string name="receivers">Screens nearby</string>
     <string name="none_found">None yet. Open screen mirroring on the TV, or “Wireless Display” on the PC.</string>
-    <string name="over_lan">On this network</string>
+    <string name="over_lan">On this network, %1$s</string>
     <string name="over_wifi_direct">Wi-Fi Direct</string>
     <string name="enter_address">Enter an address</string>
     <string name="address_hint">192.168.1.20</string>
@@ -23,13 +23,15 @@
     <string name="wifi_direct_on">On. Wi-Fi Direct screens show up above when they are ready.</string>
     <string name="wifi_direct_off">Most TVs only use Wi-Fi Direct. Android reserves one setting it needs, so turn it on once each time Wi-Fi or this app restarts.</string>
     <string name="wifi_direct_unavailable">Turn on Wi-Fi to use it.</string>
+    <string name="wifi_direct_unsupported">This phone does not have it.</string>
+    <string name="wifi_direct_needed">%1$s uses Wi-Fi Direct. Turn that on below first, then try again.</string>
     <string name="wifi_direct_working">Turning it on…</string>
     <string name="wifi_direct_failed">Did not work: %1$s.</string>
     <string name="use_shizuku">Turn on with Shizuku</string>
     <string name="use_root">Turn on with root</string>
     <string name="use_adb">Turn on from a computer</string>
     <string name="adb_title">Turn on from a computer</string>
-    <string name="adb_text">With USB debugging on, keep this app open and run this on the computer:\n\n%1$s</string>
+    <string name="adb_text">With USB debugging on and this app open, run “adb shell” on the computer. Then enter this:\n\n%1$s</string>
     <string name="copy">Copy</string>
 
     <string name="picture">Picture</string>
@@ -43,7 +45,10 @@
     </string-array>
 
     <string name="copy_log">Copy log</string>
-    <string name="nearby_denied">Without the “Nearby devices” permission only the address option works.</string>
+    <string name="nearby_denied">Allow “Nearby devices” in the app’s settings to find these screens.</string>
+    <string name="app_settings">Open settings</string>
+    <string name="choose_again">Please choose the screen again.</string>
+    <string name="capture_ended">Casting stopped because the screen was turned off or locked, or Android ended the capture.</string>
 
     <string name="notification_channel">Casting</string>
     <string name="notification_title">Casting to %1$s</string>

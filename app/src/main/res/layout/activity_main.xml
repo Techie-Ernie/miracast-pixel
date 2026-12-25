@@ -103,6 +103,13 @@
                 android:layout_marginTop="8dp"
                 android:accessibilityLiveRegion="polite" />
 
+            <Button
+                android:id="@+id/appSettings"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/app_settings" />
+
             <LinearLayout
                 android:id="@+id/wifiDirectButtons"
                 android:layout_width="match_parent"

@@ -9,10 +9,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import android.view.WindowManager
@@ -36,10 +38,10 @@ class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val settings by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
 
-    private var chosen: Receiver? = null
     private var switchingOn = false
     private var switchProblem: String? = null
     private var shownReceivers: List<Receiver>? = null
+    private var couldScan = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +53,9 @@ class MainActivity : Activity() {
         views.useShizuku.setOnClickListener { switchOn(app.sourceMode::viaShizuku) }
         views.useRoot.setOnClickListener { switchOn(app.sourceMode::viaRoot) }
         views.useAdb.setOnClickListener { showAdbCommand() }
+        views.appSettings.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
         views.copyLog.setOnClickListener { copy(CastLog.text()) }
 
         views.quality.setSelection(settings.getInt(QUALITY, 0))
@@ -80,8 +85,7 @@ class MainActivity : Activity() {
     private fun startWifiDirect() {
         if (!isGranted(Manifest.permission.NEARBY_WIFI_DEVICES)) return
         app.p2p.open()
-        // Shizuku hands over its binder shortly after the process starts.
-        main.postDelayed({ if (!app.p2p.isSourceMode) app.sourceMode.tryQuietly { app.p2p.refreshSourceMode() } }, SHIZUKU_SETTLE_MS)
+        app.restoreSourceMode()
         keepDiscovering()
     }
 
@@ -96,10 +100,13 @@ class MainActivity : Activity() {
     private fun render() {
         val state = app.castState
         val idle = state is CastState.Idle
+        // A Wi-Fi Direct session or a break in Wi-Fi ends the scan, so do not wait for the next regular one.
+        val canScan = idle && app.p2p.isAvailable
+        if (canScan && !couldScan) main.postDelayed(app.p2p::discover, RESCAN_SOON_MS)
+        couldScan = canScan
         views.chooser.visibility = visibleIf(idle)
         views.session.visibility = visibleIf(!idle)
         val message = (state as? CastState.Idle)?.message
-            ?: getString(R.string.nearby_denied).takeIf { idle && !isGranted(Manifest.permission.NEARBY_WIFI_DEVICES) }
         views.message.visibility = visibleIf(message != null)
         views.message.text = message
 
@@ -135,7 +142,8 @@ class MainActivity : Activity() {
         for (receiver in receivers) {
             val row = ItemReceiverBinding.inflate(layoutInflater, views.receivers, true)
             row.name.text = receiver.name
-            row.route.setText(if (receiver is Receiver.Lan) R.string.over_lan else R.string.over_wifi_direct)
+            // Any device can claim any name, so show the address as well.
+            row.route.text = if (receiver is Receiver.Lan) getString(R.string.over_lan, receiver.address.hostString) else getString(R.string.over_wifi_direct)
             row.root.setOnClickListener { castTo(receiver) }
         }
     }
@@ -143,9 +151,13 @@ class MainActivity : Activity() {
     private fun renderWifiDirect() {
         val p2p = app.p2p
         val on = p2p.isSourceMode
+        val allowed = isGranted(Manifest.permission.NEARBY_WIFI_DEVICES)
+        views.appSettings.visibility = visibleIf(p2p.isSupported && !allowed)
         views.wifiDirectButtons.visibility = visibleIf(p2p.isAvailable && !on && !switchingOn)
         views.useShizuku.visibility = visibleIf(app.sourceMode.isShizukuRunning)
         views.wifiDirectStatus.text = when {
+            !p2p.isSupported -> getString(R.string.wifi_direct_unsupported)
+            !allowed -> getString(R.string.nearby_denied)
             !p2p.isAvailable -> getString(R.string.wifi_direct_unavailable)
             on -> getString(R.string.wifi_direct_on)
             switchingOn -> getString(R.string.wifi_direct_working)
@@ -167,7 +179,7 @@ class MainActivity : Activity() {
     }
 
     private fun showAdbCommand() {
-        val command = app.sourceMode.adbCommand
+        val command = app.sourceMode.shellCommand
         AlertDialog.Builder(this)
             .setTitle(R.string.adb_title)
             .setMessage(getString(R.string.adb_text, command))
@@ -205,7 +217,12 @@ class MainActivity : Activity() {
     }
 
     private fun castTo(receiver: Receiver) {
-        chosen = receiver
+        if (receiver is Receiver.WifiDirect && !app.p2p.isSourceMode) {
+            // The TV would let the phone join and then refuse to talk to it.
+            app.castState = CastState.Idle(getString(R.string.wifi_direct_needed, receiver.name))
+            return
+        }
+        app.chosen = receiver
         if (views.sound.isChecked && !isGranted(Manifest.permission.RECORD_AUDIO)) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
         } else {
@@ -226,16 +243,21 @@ class MainActivity : Activity() {
         when (requestCode) {
             REQUEST_BASICS -> { startWifiDirect(); render() }
             // Without the permission the cast still works, silently.
-            REQUEST_AUDIO -> if (chosen != null) askForScreen()
+            REQUEST_AUDIO -> if (app.chosen != null) askForScreen()
         }
     }
 
     @Deprecated("The replacement needs AndroidX")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        val receiver = chosen ?: return
         if (requestCode != REQUEST_SCREEN) return
-        chosen = null
+        val receiver = app.chosen
+        app.chosen = null
         if (resultCode != RESULT_OK || data == null) return
+        if (receiver == null) {
+            // Android restarted the app behind its own dialog.
+            app.castState = CastState.Idle(getString(R.string.choose_again))
+            return
+        }
         val options = CastOptions(Quality.entries[views.quality.selectedItemPosition], views.sound.isChecked && isGranted(Manifest.permission.RECORD_AUDIO))
         CastService.start(this, receiver, options, resultCode, data)
     }
@@ -254,6 +276,6 @@ class MainActivity : Activity() {
         const val SOUND = "sound"
         const val ADDRESS = "address"
         const val RESCAN_MS = 60_000L
-        const val SHIZUKU_SETTLE_MS = 1_000L
+        const val RESCAN_SOON_MS = 2_000L
     }
 }

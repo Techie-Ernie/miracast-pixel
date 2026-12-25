@@ -21,7 +21,8 @@ class SourceModeSwitch(private val context: Context) {
     private val isShizukuAllowed: Boolean
         get() = isShizukuRunning && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
 
-    val adbCommand: String get() = "adb shell '${WfdCommand.commandLine(context.packageName)}'"
+    /** To be entered inside `adb shell`. As an argument to it, PowerShell, cmd and Unix shells each need different quotes. */
+    val shellCommand: String get() = WfdCommand.commandLine(context.packageName)
 
     /** Turns source mode on without asking the user anything, if they have already allowed it through Shizuku. */
     fun tryQuietly(onResult: (problem: String?) -> Unit) {
@@ -83,7 +84,8 @@ class SourceModeSwitch(private val context: Context) {
                     if (process.exitValue() == 0) null else output.lines().last().removePrefix("Failed: ").ifEmpty { "root was denied" }
                 }
             } catch (_: IOException) {
-                "this phone is not rooted"
+                // Some root managers hide `su` from apps that are not allowed yet, instead of asking.
+                "no root access. If this phone is rooted, allow Miracast Bridge in the root manager first"
             }
             main.post { report("root", problem, onResult) }
         }

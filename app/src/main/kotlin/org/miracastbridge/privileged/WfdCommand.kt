@@ -7,7 +7,7 @@ import kotlin.system.exitProcess
 
 /** Entry point for `app_process`, used with `su` and `adb shell`. See [commandLine]. */
 object WfdCommand {
-    const val SUCCESS = "Wi-Fi Direct source mode is on. Keep Miracast Bridge open."
+    const val SUCCESS = "Done. This lasts while Miracast Bridge is running. If the app still shows Wi-Fi Direct as off, open it and run this again."
 
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi") // Not an app process: no non-SDK restrictions apply.
     @JvmStatic

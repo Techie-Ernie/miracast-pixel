@@ -1,9 +1,7 @@
 package org.miracastbridge.privileged
 
 import android.annotation.SuppressLint
-import android.content.AttributionSource
 import android.content.Context
-import android.content.ContextWrapper
 import android.net.wifi.p2p.WifiP2pManager
 import android.net.wifi.p2p.WifiP2pWfdInfo
 import android.os.Build
@@ -26,7 +24,6 @@ import java.util.concurrent.TimeoutException
  * Wi-Fi Direct client disconnects, which is why the app keeps its own channel open.
  */
 object WfdSourceMode {
-    private const val SHELL_PACKAGE = "com.android.shell"
     private const val TIMEOUT_S = 10L
     private const val MAX_THROUGHPUT_MBPS = 50
 
@@ -62,17 +59,5 @@ object WfdSourceMode {
             channel.close()
             looper.quitSafely()
         }
-    }
-
-    /** Presents the process as the package its uid belongs to. Android 17 rejects any other name. */
-    private class PrivilegedContext(base: Context) :
-        ContextWrapper(base.createPackageContext(SHELL_PACKAGE, Context.CONTEXT_IGNORE_SECURITY)) {
-        private val identity = if (Process.myUid() == Process.ROOT_UID) "root" else SHELL_PACKAGE
-
-        override fun getApplicationContext(): Context = this
-        override fun getPackageName() = identity
-        override fun getOpPackageName() = identity
-        override fun getAttributionTag(): String? = null
-        override fun getAttributionSource() = AttributionSource.Builder(Process.myUid()).setPackageName(identity).build()
     }
 }

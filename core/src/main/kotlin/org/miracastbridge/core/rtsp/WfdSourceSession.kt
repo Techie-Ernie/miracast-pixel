@@ -92,6 +92,7 @@ class WfdSourceSession(
         request("M1", "OPTIONS", "*", mapOf("Require" to WFD_FEATURE)) { response ->
             if (!response.isSuccess) return@request fail("the receiver refused OPTIONS (${response.status})")
             m1Answered = true
+            if (!m2Answered) stateDeadlineMs = nowMs() + M2_GRACE_MS
             queryCapabilitiesIfReady()
         }
     }
@@ -114,7 +115,7 @@ class WfdSourceSession(
         when {
             state == State.TEARING_DOWN -> if (now >= stateDeadlineMs) end(EndReason.Normal("stopped"))
             // Quirk: a sink that never sends M2 is still usable, so go on once it has answered M1.
-            state == State.OPTIONS && m1Answered && now >= stateDeadlineMs - HANDSHAKE_STEP_MS + M2_GRACE_MS -> {
+            state == State.OPTIONS && m1Answered && now >= stateDeadlineMs -> {
                 m2Answered = true
                 queryCapabilitiesIfReady()
             }
@@ -144,13 +145,15 @@ class WfdSourceSession(
         }
     }
 
-    /** Call when the TCP connection drops. */
+    /** Call when the TCP connection ends. [detail] is null if the receiver closed it in the regular way. */
     fun onDisconnected(detail: String?) {
         if (isEnded) return
+        if (detail != null) listener.onLog("Connection lost: $detail")
         when (state) {
             State.TEARING_DOWN -> end(EndReason.Normal("stopped"))
-            State.PLAYING, State.PAUSED -> end(EndReason.Normal(detail ?: "the receiver closed the connection"))
-            else -> fail(detail ?: "the receiver closed the connection during the handshake ($state)")
+            State.PLAYING, State.PAUSED ->
+                if (detail == null) end(EndReason.Normal("the receiver closed the connection")) else fail("the connection to the receiver was lost")
+            else -> fail("the receiver closed the connection during the handshake ($state)")
         }
     }
 
@@ -370,7 +373,8 @@ class WfdSourceSession(
         const val KEEP_ALIVE_MS = 10_000L
         /** The specification says 5 s; sinks that prompt the viewer or start slowly need more. */
         const val HANDSHAKE_STEP_MS = 15_000L
-        const val M2_GRACE_MS = 3_000L
+        /** The specification allows six seconds between answering M1 and sending M2. */
+        const val M2_GRACE_MS = 6_500L
         const val TEARDOWN_GRACE_MS = 2_000L
 
         private val CLIENT_PORT = Regex("client_port=(\\d+)", RegexOption.IGNORE_CASE)

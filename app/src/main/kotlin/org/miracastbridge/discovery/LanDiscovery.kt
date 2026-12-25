@@ -13,7 +13,7 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 
 /** Finds receivers that announce Miracast over Infrastructure with mDNS. Use from the main thread. */
-class LanDiscovery(context: Context, private val onChanged: () -> Unit) {
+class LanDiscovery(private val context: Context, private val onChanged: () -> Unit) {
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val multicastLock = context.getSystemService(WifiManager::class.java)
@@ -21,8 +21,12 @@ class LanDiscovery(context: Context, private val onChanged: () -> Unit) {
 
     private val found = sortedMapOf<String, Receiver.Lan>()
     private val toResolve = ArrayDeque<NsdServiceInfo>()
-    private var resolving = false
+    private var resolving: Resolve? = null
+    private var resolver = newResolver()
     private var listener: NsdManager.DiscoveryListener? = null
+
+    /** Not the shared instance: before Android 14, a resolve that hangs can only be left behind together with its manager. */
+    private fun newResolver() = context.createAttributionContext(null).getSystemService(NsdManager::class.java)
 
     val receivers: List<Receiver.Lan> get() = found.values.toList()
 
@@ -41,6 +45,8 @@ class LanDiscovery(context: Context, private val onChanged: () -> Unit) {
         }
         listener = null
         toResolve.clear()
+        resolving?.abandon()
+        resolving = null
         multicastLock.release()
     }
 
@@ -60,31 +66,53 @@ class LanDiscovery(context: Context, private val onChanged: () -> Unit) {
     }
 
     /** One at a time: older versions fail concurrent resolves. */
-    @Suppress("DEPRECATION") // The replacement only exists from Android 14.
     private fun resolveNext() {
-        if (resolving) return
+        if (resolving != null) return
         val service = toResolve.removeFirstOrNull() ?: return
-        resolving = true
-        nsd.resolveService(service, object : NsdManager.ResolveListener {
-            override fun onServiceResolved(info: NsdServiceInfo) = done {
-                val address = if (Build.VERSION.SDK_INT >= 34) info.hostAddresses.firstOrNull { it is Inet4Address } else info.host as? Inet4Address
-                if (address != null && listener != null) {
-                    found[service.serviceName] = Receiver.Lan(service.serviceName, InetSocketAddress(address, info.port))
-                    onChanged()
-                }
-            }
+        resolving = Resolve(service).also { it.start() }
+    }
 
-            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = done {
-                CastLog.add("Could not resolve ${info.serviceName} (error $errorCode)")
-            }
+    @Suppress("DEPRECATION") // The replacement only exists from Android 14.
+    private inner class Resolve(private val service: NsdServiceInfo) : NsdManager.ResolveListener {
+        fun start() {
+            resolver.resolveService(service, this)
+            main.postDelayed({ ifCurrent { CastLog.add("${service.serviceName} does not say where it is"); abandon() } }, RESOLVE_MS)
+        }
 
-            private fun done(action: () -> Unit) {
-                main.post {
-                    resolving = false
-                    action()
-                    resolveNext()
-                }
+        override fun onServiceResolved(info: NsdServiceInfo) { main.post { ifCurrent {
+            val address = if (Build.VERSION.SDK_INT >= 34) info.hostAddresses.firstOrNull { it is Inet4Address } else info.host as? Inet4Address
+            if (address != null) {
+                found[service.serviceName] = Receiver.Lan(service.serviceName, InetSocketAddress(address, info.port))
+                onChanged()
             }
-        })
+        } } }
+
+        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) { main.post { ifCurrent {
+            CastLog.add("Could not resolve ${info.serviceName} (error $errorCode)")
+        } } }
+
+        private fun ifCurrent(action: () -> Unit) {
+            if (resolving !== this) return
+            resolving = null
+            action()
+            resolveNext()
+        }
+
+        /** Android has no timeout for this, and a resolve that never ends blocks all that come after it. */
+        fun abandon() {
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    resolver.stopServiceResolution(this)
+                } catch (_: IllegalArgumentException) {
+                    // It has just finished.
+                }
+            } else {
+                resolver = newResolver()
+            }
+        }
+    }
+
+    private companion object {
+        const val RESOLVE_MS = 5_000L
     }
 }

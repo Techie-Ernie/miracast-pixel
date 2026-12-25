@@ -131,9 +131,22 @@ class WfdSourceSessionTest {
         val b = Bench()
         b.session.start()
         b.answer(b.nextRequest())
-        b.advance(2_500)
+        b.advance(6_000)
         assertTrue(b.sent.isEmpty())
         b.advance(1_000)
+        assertEquals("GET_PARAMETER", b.nextRequest().method)
+    }
+
+    @Test fun waitsForALateM2() {
+        val b = Bench()
+        b.session.start()
+        val m1 = b.nextRequest()
+        b.advance(4_500)
+        b.answer(m1)
+        b.advance(5_500)
+        assertTrue(b.sent.isEmpty())
+        b.ask("OPTIONS", "*")
+        assertEquals(200, b.nextResponse().status)
         assertEquals("GET_PARAMETER", b.nextRequest().method)
     }
 
@@ -261,6 +274,24 @@ class WfdSourceSessionTest {
         b.session.requestTeardown()
         b.advance(2_000)
         assertEquals(EndReason.Normal("stopped"), b.ended)
+    }
+
+    @Test fun tellsALostConnectionFromAClosedOne() {
+        val closed = Bench()
+        closed.toStreaming()
+        closed.session.onDisconnected(null)
+        assertEquals(EndReason.Normal("the receiver closed the connection"), closed.ended)
+
+        val lost = Bench()
+        lost.toStreaming()
+        lost.session.onDisconnected("Connection reset")
+        assertEquals(EndReason.Failed("the connection to the receiver was lost"), lost.ended)
+
+        val stopping = Bench()
+        stopping.toStreaming()
+        stopping.session.requestTeardown()
+        stopping.session.onDisconnected("Connection reset")
+        assertEquals(EndReason.Normal("stopped"), stopping.ended)
     }
 
     @Test fun reportsWhyWindowsHungUp() {

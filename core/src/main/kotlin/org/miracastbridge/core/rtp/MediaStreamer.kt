@@ -48,13 +48,30 @@ class MediaStreamer(
 
     @Volatile private var running = true
     @Volatile private var paused = true
-    private var waitingForKeyFrame = true
+    @Volatile private var waitingForKeyFrame = true
     private var nextSendNs = 0L
+
+    /**
+     * How long after its capture a sample is due on the receiver. Audio and video share it, and it changes only when
+     * something would be late: receivers expect audio timestamps to be exactly as far apart as the audio is.
+     */
+    private var delayUs = PLAYOUT_DELAY_US
+    private var lastVideoPtsUs = Long.MIN_VALUE
+    private var lastAudioPtsUs = Long.MIN_VALUE
+
+    /** The least time any sample had to spare since the last check, and when the next check is due. */
+    private var spareUs = Long.MAX_VALUE
+    private var nextSpareCheckUs = 0L
+    private var spareCheckIntervalUs = SPARE_CHECK_US
     private var consecutiveErrors = 0
 
     @Volatile var datagramsSent = 0L
         private set
     @Volatile var bytesSent = 0L
+        private set
+
+    /** How often media was skipped to catch up. */
+    @Volatile var restarts = 0
         private set
 
     val localPort: Int get() = socket.localPort
@@ -64,6 +81,7 @@ class MediaStreamer(
     /** Starts or resumes sending. The receiver gets nothing until the next key frame. */
     fun play() {
         queue.clear()
+        waitingForKeyFrame = true
         paused = false
         if (sender.state == Thread.State.NEW) sender.start()
         onNeedKeyFrame()
@@ -92,28 +110,57 @@ class MediaStreamer(
             } catch (_: InterruptedException) {
                 break
             }
-            if (paused) {
-                waitingForKeyFrame = true
-                continue
-            }
+            if (paused) continue
             if (sample == null) {
                 // PAT, PMT and PCR keep flowing even when nothing is encoded (WFD v2.1 App. D.4.2).
                 if (!waitingForKeyFrame) transmit(muxer.idle(clockUs()))
                 continue
             }
-            if (queue.size > MAX_BACKLOG) {
-                // The link cannot keep up. Start afresh from a key frame instead of building up delay.
-                queue.clear()
-                waitingForKeyFrame = true
-                onNeedKeyFrame()
-                continue
-            }
             // Audio waits too, so the first thing on the wire is PAT, PMT, then the IDR.
-            if (waitingForKeyFrame && !sample.keyFrame) continue
-            waitingForKeyFrame = false
+            if (waitingForKeyFrame) {
+                if (!sample.keyFrame) continue
+                if (sample.captureUs + PLAYOUT_DELAY_US <= lastVideoPtsUs) {
+                    // Still catching up: time must not run backwards.
+                    onNeedKeyFrame()
+                    continue
+                }
+                waitingForKeyFrame = false
+                delayUs = PLAYOUT_DELAY_US
+                watchSpareTimeFrom(clockUs())
+            }
 
             val now = clockUs()
-            val pts = maxOf(sample.captureUs + PLAYOUT_DELAY_US, now + MIN_LEAD_US)
+            if (now - sample.captureUs > MAX_AGE_US) {
+                // The link cannot keep up. Do not let the picture fall further and further behind.
+                startAfresh()
+                continue
+            }
+            val leadUs = MIN_LEAD_US + sample.data.size * 8_000_000L / paceBitsPerSecond
+            val spare = sample.captureUs + delayUs - now - leadUs
+            if (spare < 0) {
+                delayUs += MARGIN_US - spare
+                watchSpareTimeFrom(now)
+            } else {
+                spareUs = minOf(spareUs, spare)
+            }
+            if (now >= nextSpareCheckUs) {
+                if (spareUs > MAX_SPARE_US) {
+                    // An interruption raised the delay, and it is no longer needed. Skipping ahead shows as a short
+                    // freeze, so where interruptions keep coming, do it less and less and live with the delay.
+                    spareCheckIntervalUs *= 2
+                    startAfresh()
+                    continue
+                }
+                watchSpareTimeFrom(now)
+            }
+            val pts = sample.captureUs + delayUs
+            if (sample.video) {
+                lastVideoPtsUs = pts
+            } else {
+                // After skipping ahead, sound from before the key frame may still arrive.
+                if (pts <= lastAudioPtsUs) continue
+                lastAudioPtsUs = pts
+            }
             transmit(
                 if (sample.video) {
                     muxer.video(sample.data, pts, now, if (sample.keyFrame) AnnexB.profileBytes(sample.data) else null)
@@ -122,6 +169,18 @@ class MediaStreamer(
                 },
             )
         }
+    }
+
+    private fun startAfresh() {
+        restarts++
+        queue.clear()
+        waitingForKeyFrame = true
+        onNeedKeyFrame()
+    }
+
+    private fun watchSpareTimeFrom(nowUs: Long) {
+        spareUs = Long.MAX_VALUE
+        nextSpareCheckUs = nowUs + spareCheckIntervalUs
     }
 
     private fun transmit(ts: ByteArray) {
@@ -164,8 +223,10 @@ class MediaStreamer(
         const val PLAYOUT_DELAY_US = 100_000L
         /** Never hand the receiver a frame that is already late. */
         private const val MIN_LEAD_US = 10_000L
-
-        private const val MAX_BACKLOG = 120
+        private const val MARGIN_US = 20_000L
+        private const val MAX_AGE_US = 1_000_000L
+        private const val MAX_SPARE_US = 150_000L
+        private const val SPARE_CHECK_US = 3_000_000L
         private const val MAX_CONSECUTIVE_ERRORS = 200
         private const val SEND_BUFFER_BYTES = 512 * 1024
         private const val MIN_PACE_BPS = 30_000_000L

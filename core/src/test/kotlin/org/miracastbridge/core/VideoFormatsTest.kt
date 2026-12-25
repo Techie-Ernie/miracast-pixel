@@ -55,6 +55,11 @@ class VideoFormatsTest {
         assertEquals("00 00 01 10 00000100 00000000 00000000 00 0000 0000 00 none none", choice.toParameterValue())
     }
 
+    @Test fun keepsTheSizeWhenASinkListsItOnlyAt60Fps() {
+        assertEquals("1920x1080p60", best("00 00 01 10 00000143 00000000 00000000 00 0000 0000 00 none none", VideoPreference()).mode.toString())
+        assertEquals("1280x720p60", best("00 00 01 10 000001C3 00000000 00000000 00 0000 0000 00 none none", VideoPreference(1280, 720, 30)).mode.toString())
+    }
+
     @Test fun highProfileOnlySinkGetsHighProfileInM4() =
         assertEquals("00 00 02 04 00000080 00000000 00000000 00 0000 0000 00 none none",
             best("00 00 02 10 0001FEFF 3FFFFFFF 00000FFF 00 0000 0000 11 none none", VideoPreference()).toParameterValue())

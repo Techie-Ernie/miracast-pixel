@@ -14,6 +14,7 @@ import org.miracastbridge.App
 import org.miracastbridge.CastLog
 import org.miracastbridge.cast.CastState.Step
 import org.miracastbridge.core.mice.MiceClient
+import org.miracastbridge.core.net.P2pGroup
 import org.miracastbridge.core.rtp.MediaStreamer
 import org.miracastbridge.core.rtsp.NegotiatedFormat
 import org.miracastbridge.core.rtsp.SourceController
@@ -27,6 +28,7 @@ import org.miracastbridge.media.ScreenRenderer
 import org.miracastbridge.media.VideoEncoder
 import java.io.IOException
 import java.net.BindException
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -38,6 +40,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
@@ -58,6 +61,10 @@ class CastSession(
     private val main = Handler(Looper.getMainLooper())
     private val finished = AtomicBoolean()
 
+    /** Set before the session is asked to end: what to tell the user, if anything. */
+    private val ending = AtomicReference<Ending?>()
+    private class Ending(val message: String?)
+
     @Volatile private var server: ServerSocket? = null
     @Volatile private var mice: MiceClient? = null
     @Volatile private var controller: SourceController? = null
@@ -66,7 +73,7 @@ class CastSession(
     private class Link(val rtsp: Socket, val localAddress: InetAddress, val receiverAddress: InetAddress, val network: Network?)
 
     fun start() {
-        CastLog.add("Casting to $receiver with $options")
+        CastLog.add("Casting to ${receiver.name} over ${if (receiver is Receiver.Lan) "the network" else "Wi-Fi Direct"}, $options")
         report(Step.REACHING_RECEIVER)
         thread(name = "cast-connect") {
             try {
@@ -85,8 +92,9 @@ class CastSession(
     }
 
     /** Ends the session the polite way if there is one, so the receiver does not freeze on the last frame. */
-    fun stop() {
-        controller?.close() ?: finish(null)
+    fun stop(message: String? = null) {
+        ending.compareAndSet(null, Ending(message))
+        controller?.close() ?: finish(message)
     }
 
     // ---- Reaching the receiver ----
@@ -96,7 +104,7 @@ class CastSession(
         if (address.isUnresolved) throw IOException("There is no device called ${address.hostString} on this network")
         // The port is announced to the receiver, so any free one will do.
         val server = listen(WfdParameters.DEFAULT_CONTROL_PORT, orAnyPort = true)
-        val network = wifiNetwork()
+        val network = networkTo(address.address)
         val mice = MiceClient.retryWhileRefused {
             val client = MiceClient(deviceName(), Random.nextBytes(16), CastLog::add)
             mice = client
@@ -117,16 +125,16 @@ class CastSession(
         val broadcom = target.name.startsWith("DIRECT-") && target.name.endsWith("Broadcom")
         // Listening starts before the group exists, because some receivers connect within milliseconds.
         val server = listen(if (broadcom) 8554 else WfdParameters.DEFAULT_CONTROL_PORT, orAnyPort = false)
-        val joined = CompletableFuture<InetAddress>()
+        val joined = CompletableFuture<P2pGroup>()
         main.post {
             app.p2p.connect(target) { finish("The Wi-Fi Direct connection was lost") }
-                .whenComplete { address, problem -> if (problem != null) joined.completeExceptionally(problem) else joined.complete(address) }
+                .whenComplete { group, problem -> if (problem != null) joined.completeExceptionally(problem) else joined.complete(group) }
         }
-        val local = joined.get(P2P_CONNECT_MS, TimeUnit.MILLISECONDS)
+        val group = joined.get(P2P_CONNECT_MS, TimeUnit.MILLISECONDS)
+        requireDirectRoute(setOf(group.localAddress), group.neighbour)
         report(Step.WAITING_FOR_RECEIVER)
-        // Only the receiver is in the group with us, so arriving on the group's address identifies it.
-        val socket = accept(server, P2P_CONNECT_BACK_MS) { it.localAddress == local }
-        return Link(socket, local, socket.inetAddress, network = null)
+        val socket = accept(server, P2P_CONNECT_BACK_MS) { it.localAddress == group.localAddress && group.isReceiver(it.inetAddress) }
+        return Link(socket, group.localAddress, socket.inetAddress, network = null)
     }
 
     private fun listen(port: Int, orAnyPort: Boolean): ServerSocket {
@@ -139,6 +147,11 @@ class CastSession(
             socket.bind(InetSocketAddress(0))
         }
         server = socket
+        // If the user cancelled in the meantime, the cleanup may have run before there was anything to close.
+        if (finished.get()) {
+            socket.close()
+            throw IOException("cancelled")
+        }
         return socket
     }
 
@@ -162,10 +175,45 @@ class CastSession(
         }
     }
 
-    /** Keeps the LAN route off a VPN or mobile data. */
+    /** The network to tie sockets to, so that they do not end up in a VPN or in mobile data. */
+    private fun networkTo(receiver: InetAddress): Network? {
+        val network = wifiNetwork() ?: return null
+        try {
+            DatagramSocket().use { network.bindSocket(it) }
+            return network
+        } catch (e: SocketException) {
+            // Most VPNs do not let apps pass them by. That is fine if this one leaves the local network alone.
+            CastLog.add("Cannot use the Wi-Fi network directly: $e")
+            requireDirectRoute(connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().map { it.address }, receiver)
+            return null
+        }
+    }
+
+    /** A VPN can swallow the receiver's connection and the picture without any error, so find out which way packets would go. */
+    private fun requireDirectRoute(ownAddresses: Collection<InetAddress>, receiver: InetAddress) {
+        // The route to a new Wi-Fi Direct group can appear a moment after the group itself.
+        repeat(ROUTE_TRIES) {
+            if (addressTowards(receiver) in ownAddresses) return
+            Thread.sleep(ROUTE_POLL_MS)
+        }
+        CastLog.add("No direct route to ${receiver.hostAddress}")
+        if (connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+            throw IOException("a VPN on this phone is in the way. Pause it, or exclude Miracast Bridge from it")
+        }
+    }
+
+    /** The phone's address that packets to [receiver] would carry. Connecting a UDP socket sends nothing, it only looks up the route. */
+    private fun addressTowards(receiver: InetAddress): InetAddress? = try {
+        DatagramSocket().use { it.connect(InetSocketAddress(receiver, 9)); it.localAddress }
+    } catch (_: SocketException) {
+        null
+    }
+
+    private val connectivity get() = app.getSystemService(ConnectivityManager::class.java)
+
     @Suppress("DEPRECATION") // The callback API has no way to ask for what is connected right now.
     private fun wifiNetwork(): Network? {
-        val manager = app.getSystemService(ConnectivityManager::class.java)
+        val manager = connectivity
         fun on(transport: Int) = manager.allNetworks.firstOrNull { network ->
             manager.getNetworkCapabilities(network)?.let {
                 it.hasTransport(transport) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
@@ -229,24 +277,28 @@ class CastSession(
         override fun onIdrRequest() = encoder.requestKeyFrame()
 
         override fun onEnded(reason: WfdSourceSession.EndReason) {
-            media?.let { CastLog.add("Sent ${it.datagramsSent} datagrams, ${it.bytesSent / 1000} kB") }
+            // Read first, because taking things apart below can cause errors of its own.
+            val ending = ending.get()
+            media?.let { CastLog.add("Sent ${it.datagramsSent} datagrams, ${it.bytesSent / 1000} kB, skipped ahead ${it.restarts} times") }
             if (::renderer.isInitialized) CastLog.add("Drew ${renderer.framesDrawn} frames, skipped ${renderer.framesSkipped}, encoded ${encoder.framesEncoded}")
             audio?.close()
             display?.release()
             if (::renderer.isInitialized) renderer.close()
             if (::encoder.isInitialized) encoder.close()
             media?.close()
+            CastLog.add("Session over: $reason")
             finish(
-                when (reason) {
-                    is WfdSourceSession.EndReason.Failed -> reason.detail.replaceFirstChar(Char::uppercase)
-                    is WfdSourceSession.EndReason.Normal -> null.also { CastLog.add("Session over: ${reason.detail}") }
+                when {
+                    ending != null -> ending.message
+                    reason is WfdSourceSession.EndReason.Failed -> reason.detail.replaceFirstChar(Char::uppercase)
+                    else -> null
                 },
             )
         }
 
         private fun fail(what: String, cause: Exception) {
             CastLog.add("$what: $cause")
-            controller?.close()
+            stop(what)
         }
     }
 
@@ -288,9 +340,11 @@ class CastSession(
 
     private companion object {
         const val LAN_CONNECT_BACK_MS = 30_000L
-        const val P2P_CONNECT_MS = 60_000L
+        const val P2P_CONNECT_MS = 75_000L
         const val P2P_CONNECT_BACK_MS = 60_000L
         const val CONTROL_LOSS_GRACE_MS = 2_000L
+        const val ROUTE_TRIES = 15
+        const val ROUTE_POLL_MS = 200L
         const val KEY_FRAMES_S = 2
         const val KEY_FRAMES_ON_REQUEST_S = 10
 

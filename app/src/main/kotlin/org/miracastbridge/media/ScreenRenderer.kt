@@ -67,7 +67,12 @@ class ScreenRenderer(
                 ready.completeExceptionally(e)
             }
         }
-        input = ready.join()
+        input = try {
+            ready.join()
+        } catch (e: Exception) {
+            close()
+            throw e
+        }
     }
 
     private fun tick() {

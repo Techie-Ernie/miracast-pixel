@@ -26,7 +26,12 @@ class VideoEncoder(
     private val onError: (Exception) -> Unit,
 ) : Closeable {
     private val thread = HandlerThread("video-encoder", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
-    private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    private val codec = try {
+        MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    } catch (e: Exception) {
+        thread.quitSafely()
+        throw e
+    }
     private var parameterSets: ByteArray? = null
     @Volatile var framesEncoded = 0L
         private set
@@ -35,10 +40,16 @@ class VideoEncoder(
     val input: Surface
 
     init {
-        codec.setCallback(Callback(), Handler(thread.looper))
-        configure(selection, bitrate, keyFrameIntervalS)
-        input = codec.createInputSurface()
-        codec.start()
+        try {
+            codec.setCallback(Callback(), Handler(thread.looper))
+            configure(selection, bitrate, keyFrameIntervalS)
+            input = codec.createInputSurface()
+            codec.start()
+        } catch (e: Exception) {
+            codec.release()
+            thread.quitSafely()
+            throw e
+        }
     }
 
     /** Vendor encoders reject keys they do not know, so drop the optional ones step by step. */

@@ -152,24 +152,27 @@ object VideoFormats {
     }
 
     /**
-     * Formats usable for this sink, best first. The list always ends with the mandatory 640x480p60 so the
+     * Formats usable for this sink, best first. The list always contains the mandatory 640x480p60 so the
      * caller can step down when a sink rejects something it advertised.
      *
      * The bitstream is always Constrained Baseline, which a High-profile decoder can also play. That is why
      * a sink that only lists CHP still gets a CHP selection here.
      */
     fun rank(sink: List<VideoCapability>, preference: VideoPreference): List<VideoSelection> {
-        val candidates = sink.flatMap { cap ->
+        fun candidates(maxFps: Int) = sink.flatMap { cap ->
             val profile = H264Profile.entries.firstOrNull { it.bit and cap.profileMask != 0 } ?: return@flatMap emptyList()
             val maxLevel = H264Level.highestIn(cap.levelMask) ?: return@flatMap emptyList()
             VideoModes.ALL.mapNotNull { mode ->
                 val level = H264Level.minimumFor(mode)
                 if (mode.interlaced || !cap.supports(mode) || level == null || level > maxLevel ||
-                    mode.width > preference.maxWidth || mode.height > preference.maxHeight || mode.fps > preference.maxFps
+                    mode.width > preference.maxWidth || mode.height > preference.maxHeight || mode.fps > maxFps
                 ) null else VideoSelection(mode, profile, level)
             }
         }
-        val ranked = candidates.sortedWith(
+        // A sink may list a size only at 60 fps. The size matters more than keeping to 30.
+        val usable = candidates(preference.maxFps).takeIf { list -> list.any { it.mode.width > VideoSelection.MANDATORY.mode.width } }
+            ?: candidates(Int.MAX_VALUE)
+        val ranked = usable.sortedWith(
             compareByDescending<VideoSelection> { it.mode.width * it.mode.height }
                 .thenByDescending { it.mode.fps }
                 .thenBy { it.mode.table }

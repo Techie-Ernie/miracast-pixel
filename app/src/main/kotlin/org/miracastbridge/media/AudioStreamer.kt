@@ -103,17 +103,23 @@ class AudioStreamer(
 
     /** Delivers 10 ms blocks with their capture times on the video clock. */
     private fun capture(onBlock: (ByteArray, timeUs: Long) -> Unit) {
-        val source = record?.takeIf(::startRecording)
+        var source = record?.takeIf(::startRecording)
         val block = ByteArray(BLOCK_BYTES)
         val timestamp = AudioTimestamp()
         var timeUs = System.nanoTime() / 1000
         var framesRead = 0L
+        var blocksAdrift = 0
         while (running) {
             var capturedUs = System.nanoTime() / 1000 - BLOCK_US
             if (source != null) {
                 val n = source.read(block, 0, block.size)
-                if (n < 0) throw IllegalStateException("AudioRecord error $n")
-                if (n < block.size) continue // Only happens while stopping.
+                if (n < block.size) {
+                    if (!running) break // close() interrupts the read.
+                    CastLog.add("Audio capture stopped, sending silence (read returned $n)")
+                    source = null
+                    block.fill(0)
+                    continue
+                }
                 // The block may have waited in the buffer, so ask when it was captured instead of using the time now.
                 capturedUs = if (source.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS) {
                     timestamp.nanoTime / 1000 + (framesRead - timestamp.framePosition) * 1_000_000 / SAMPLE_RATE
@@ -124,8 +130,15 @@ class AudioStreamer(
             } else {
                 Thread.sleep(maxOf(0, (timeUs - capturedUs) / 1000))
             }
-            // Counting samples gives smooth times. Only correct them when they drift from the clock.
-            if (abs(capturedUs - timeUs) > MAX_DRIFT_US) timeUs = capturedUs
+            // Counting samples gives the even times that receivers expect. The reported ones jump about, most of all at the
+            // start, so follow them only when they stay away from the count.
+            val drift = capturedUs - timeUs
+            blocksAdrift = if (abs(drift) > MAX_DRIFT_US) blocksAdrift + 1 else 0
+            if (blocksAdrift > PATIENCE_BLOCKS) {
+                // Time must not run backwards. When the count is ahead, leave out sound until it is right again.
+                if (drift < 0) continue
+                timeUs = capturedUs
+            }
             onBlock(block, timeUs)
             timeUs += BLOCK_US
         }
@@ -134,7 +147,8 @@ class AudioStreamer(
     /** Started only when the encoder is ready. Otherwise sound piles up and stays late for the whole session. */
     private fun startRecording(record: AudioRecord): Boolean = try {
         record.startRecording()
-        true
+        // A capture that the audio server turns down is not reported in any other way.
+        (record.recordingState == AudioRecord.RECORDSTATE_RECORDING).also { if (!it) CastLog.add("Audio capture did not start, sending silence") }
     } catch (e: IllegalStateException) {
         CastLog.add("Audio capture did not start, sending silence: $e")
         false
@@ -159,5 +173,6 @@ class AudioStreamer(
         const val AAC_BITRATE = 192_000
         const val INPUT_TIMEOUT_US = 20_000L
         const val MAX_DRIFT_US = 20_000L
+        const val PATIENCE_BLOCKS = 20
     }
 }

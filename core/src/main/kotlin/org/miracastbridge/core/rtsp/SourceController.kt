@@ -7,9 +7,11 @@ import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Socket
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
@@ -27,6 +29,7 @@ class SourceController(
     private val listener: WfdSourceSession.Listener,
 ) : Closeable {
 
+    private val closing = AtomicBoolean()
     private val loop = Executors.newSingleThreadScheduledExecutor { Thread(it, "wfd-session") }
 
     private val session = WfdSourceSession(
@@ -55,7 +58,10 @@ class SourceController(
                 val reader = RtspReader(BufferedInputStream(socket.getInputStream()))
                 while (true) {
                     val message = reader.next() ?: break
-                    post { session.onMessage(message) }
+                    // One at a time, so that a receiver that floods the phone has to wait instead of filling its memory.
+                    val handled = CountDownLatch(1)
+                    if (!post { try { session.onMessage(message) } finally { handled.countDown() } }) break
+                    handled.await()
                 }
                 null
             } catch (e: IOException) {
@@ -66,7 +72,14 @@ class SourceController(
     }
 
     /** Ends the session politely. [WfdSourceSession.Listener.onEnded] follows within about two seconds. */
-    override fun close() = post { session.requestTeardown() }
+    override fun close() {
+        if (!post { session.requestTeardown() } || !closing.compareAndSet(false, true)) return
+        // If the receiver has stopped reading, the session may be stuck in a write. Closing the socket frees it.
+        thread(name = "wfd-close", isDaemon = true) {
+            Thread.sleep(FORCE_CLOSE_MS)
+            socket.close()
+        }
+    }
 
     private fun write(message: RtspMessage) {
         try {
@@ -77,12 +90,12 @@ class SourceController(
         }
     }
 
-    private fun post(action: () -> Unit) {
-        try {
-            loop.execute { guarded(action) }
-        } catch (_: RejectedExecutionException) {
-            // The session has ended.
-        }
+    /** @return false if the session has ended. */
+    private fun post(action: () -> Unit): Boolean = try {
+        loop.execute { guarded(action) }
+        true
+    } catch (_: RejectedExecutionException) {
+        false
     }
 
     /** A bug or an encoder failure in a callback must end the session visibly, not kill the loop silently. */
@@ -96,5 +109,6 @@ class SourceController(
 
     private companion object {
         const val TICK_MS = 500L
+        const val FORCE_CLOSE_MS = 3_000L
     }
 }
