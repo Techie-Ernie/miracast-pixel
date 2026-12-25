@@ -76,11 +76,11 @@ def read_mice(sock):
 class Media(threading.Thread):
     """Receives RTP, checks the framing and writes the transport stream to a file."""
 
-    def __init__(self, path, bind):
+    def __init__(self, path, bind, port):
         super().__init__(daemon=True)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
-        self.sock.bind((bind, 0))
+        self.sock.bind((bind, port))
         self.port = self.sock.getsockname()[1]
         self.out = open(path, "wb")
         self.packets = self.lost = self.bytes = 0
@@ -252,6 +252,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=7250, help="MICE port to listen on")
     parser.add_argument("--rtsp", help="host:port to use instead of the source's own address")
+    parser.add_argument("--no-mice", action="store_true",
+                        help="connect to --rtsp at once, like a Wi-Fi Direct receiver that has joined the group")
+    parser.add_argument("--rtp-port", type=int, default=0, help="UDP port for the stream; any free port by default")
     parser.add_argument("--profile", choices=PROFILES, default="tv", help="which receiver to imitate")
     parser.add_argument("--seconds", type=float, default=10, help="stop after this long; 0 waits for the source")
     parser.add_argument("--pause", action="store_true", help="send PAUSE right after PLAY, and PLAY again 2 s later")
@@ -259,27 +262,33 @@ def main():
     parser.add_argument("--out", default="cast.ts")
     args = parser.parse_args()
 
-    server = socket.create_server((args.bind, args.port))
-    log(f"waiting for a source on port {args.port}")
-    control, address = server.accept()
-    command, tlvs = read_mice(control)
-    assert command == 1, "the first message must be SOURCE_READY"
-    name = tlvs[0].decode("utf-16-le")
-    port = struct.unpack(">H", tlvs[2])[0]
-    assert len(tlvs[3]) == 16
-    log(f"SOURCE_READY from {name!r} at {address[0]}, RTSP port {port}")
-
-    host, port = (args.rtsp.rsplit(":", 1) if args.rtsp else (address[0], port))
+    if args.no_mice and not args.rtsp:
+        parser.error("--no-mice needs --rtsp")
     stop_seen = threading.Event()
+    name = None
+    if args.no_mice:
+        host, port = args.rtsp.rsplit(":", 1)
+    else:
+        server = socket.create_server((args.bind, args.port))
+        log(f"waiting for a source on port {args.port}")
+        control, address = server.accept()
+        command, tlvs = read_mice(control)
+        assert command == 1, "the first message must be SOURCE_READY"
+        name = tlvs[0].decode("utf-16-le")
+        port = struct.unpack(">H", tlvs[2])[0]
+        assert len(tlvs[3]) == 16
+        log(f"SOURCE_READY from {name!r} at {address[0]}, RTSP port {port}")
+        host, port = (args.rtsp.rsplit(":", 1) if args.rtsp else (address[0], port))
 
-    def watch_control():
-        message = read_mice(control)
-        if message and message[0] == 2:
-            log("STOP_PROJECTION received")
-            stop_seen.set()
+        def watch_control():
+            message = read_mice(control)
+            if message and message[0] == 2:
+                log("STOP_PROJECTION received")
+                stop_seen.set()
 
-    threading.Thread(target=watch_control, daemon=True).start()
-    media = Media(args.out, args.bind)
+        threading.Thread(target=watch_control, daemon=True).start()
+
+    media = Media(args.out, args.bind, args.rtp_port)
     media.start()
     rtsp = Rtsp(socket.create_connection((host, int(port)), timeout=60), PROFILES[args.profile], media)
 
@@ -300,7 +309,8 @@ def main():
         rtsp.run()
     except (AssertionError, OSError, KeyError, ValueError) as e:
         error = repr(e)
-    stop_seen.wait(3)
+    if not args.no_mice:
+        stop_seen.wait(3)
     media.stop()
 
     duration = (media.last - media.first) if media.first else 0

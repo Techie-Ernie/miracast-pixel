@@ -5,8 +5,8 @@ Mirrors the screen of a Pixel phone to Miracast receivers: TVs, Windows PCs, pro
 Google deleted Android's Miracast sender in 2017, so Pixel phones only cast to Chromecast devices. Most of the parts
 around it are still in Android 17. This app supplies the missing sender. [How that works](docs/PLAN.md).
 
-> **Status: early.** It works from an Android 17 emulator to a test receiver, with picture and sound. It has **not been
-> tried on a real Pixel or a real TV yet**. If you do, please keep the log (*Copy log* in the app).
+> **Status: early.** Both ways to connect work between Android 17 emulators and a test receiver, with picture and sound. It has
+> **not been tried on a real Pixel or a real TV yet**. If you do, please keep the log (*Copy log* in the app).
 
 ## Two ways to connect
 
@@ -37,23 +37,26 @@ TVs ignore phones that do not announce themselves as a Miracast source, and Andr
 this once each time Wi-Fi or the app restarts. Use one of these:
 
 - **Shizuku**: with [Shizuku](https://shizuku.rikka.app) running, tap *Turn on with Shizuku*. After that it happens by itself.
-- **A computer**: tap *Turn on from a computer*, which shows this command. Run it with USB debugging on and the app open:
+- **A computer**: with USB debugging on and the app open, run `adb shell`, then enter this (*Turn on from a computer* shows it too):
 
   ```sh
-  adb shell 'CLASSPATH=$(pm path org.miracastbridge | cut -d: -f2) app_process / org.miracastbridge.privileged.WfdCommand'
+  CLASSPATH=$(pm path org.miracastbridge | cut -d: -f2) app_process / org.miracastbridge.privileged.WfdCommand
   ```
 
 - **Root**: tap *Turn on with root*.
 
-The helper makes one call and exits. It changes nothing permanently.
+The helper makes one call and exits. It changes nothing permanently. Allowing the app in Shizuku or in a root manager does last, until you
+revoke it there.
 
 ## Limits
 
 - **Protected video stays black.** Netflix and similar apps need HDCP, which requires licensed keys.
 - **Some apps are silent.** Apps can forbid others to record their sound.
 - **Sound also plays on the phone.** Turning down the phone's volume does not affect the TV.
-- **Locking the phone ends the cast.** That is Android's rule for screen capture. The app keeps the screen from turning off by itself.
+- **Turning the screen off or locking the phone ends the cast.** The app keeps the screen from turning off by itself.
+- **A VPN can block casting.** Most VPNs do not let other apps reach nearby devices. The app says so; pause the VPN or exclude the app from it.
 - **On your network, the picture is not encrypted.** Use Wi-Fi Direct on networks you do not trust.
+- **Names can be faked.** Any device nearby can call itself "Living Room TV". Check that the picture appears on the right screen.
 - Receivers that require a PIN over the network are not supported.
 - H.264 up to 1080p at 60 fps, no 4K.
 

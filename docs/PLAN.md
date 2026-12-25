@@ -48,8 +48,9 @@ user has held since Android 14. A helper makes that single call through Shizuku,
 
 ## Steps
 
-1. **Research**: what was removed, what is left, the protocols, existing projects. Every claim that shaped the design was
-   checked against AOSP source or a specification.
+1. **Research**: what was removed, what is left, the protocols, existing projects. The claims that shaped the design were
+   checked against AOSP source, a specification or first-hand reports. Some could not be verified, notably that receivers accept a
+   source without HDCP; see the verification notes.
 2. **Protocol core** in plain Kotlin, without Android, so that it can be tested on a PC.
 3. **Independent test receiver** in Python, written from the specifications rather than from the core.
 4. **Android app**: discovery, connection, capture, encoding, user interface.

@@ -33,22 +33,31 @@ pause for a fault, so `ScreenRenderer` redraws the last picture on every tick.
 
 **Constrained Baseline only.** Every Miracast receiver must support it, and it cannot contain B-frames, which add delay.
 
-**Formats step down in a fixed order.** The best mode that both sides support comes first, and the list always ends with
-640x480 at 60 fps, which the specification makes mandatory. High profile is never offered.
+**Formats step down in a fixed order.** The best mode that both sides support comes first. Stepping down ends at 640x480 at
+60 fps, which the specification makes mandatory. A receiver that lists only High profile is offered High profile, but still gets
+Constrained Baseline, which its decoder can play as well.
 
 **Audio starts with the stream and never stops.** Some receivers end a session in which negotiated audio does not arrive.
-If capture fails, the phone sends silence.
+If capture fails, at the start or later, the phone sends silence.
+
+**Picture and sound share one delay.** Each sample is due 100 ms after its capture. If something would arrive late, the delay goes up for both,
+because receivers expect audio timestamps to be exactly as far apart as the audio. When the delay is no longer needed, the stream skips
+ahead once at a key frame.
 
 **The Wi-Fi Direct channel stays open while the app runs.** The Wi-Fi service forgets that the phone is a Miracast source
 when the last Wi-Fi Direct user goes away. Keeping the channel open lets the privileged helper exit right after its call.
 
-**One privileged call, one short-lived helper.** The helper takes no parameters and only turns source mode on. The app never
-runs with more privileges than any other app.
+**One privileged call, one short-lived helper.** The helper takes no parameters and only turns source mode on. The app itself runs
+as an ordinary app. Allowing Shizuku or root is a lasting grant to the whole app, though; it can be revoked in Shizuku or the root manager. The
+`adb` command leaves no grant behind.
 
 ## Security
 
-- The RTSP connection decides who sees the screen. On a network, it is accepted only from the address of the receiver
-  the user picked. Over Wi-Fi Direct, it is accepted only on the group's own address. Everything else is dropped.
+- The RTSP connection decides who sees the screen. It is accepted only from the address of the receiver the user picked, and
+  everything else is dropped. Over Wi-Fi Direct, that is the group owner's address, or the one that Android gave to the receiver. Before
+  Android 15, a phone that owns the group cannot ask for it, and accepts any other member of the group.
+- **Names are not proof.** Neither mDNS nor Wi-Fi Direct with a button press shows who a device really is. The list shows the address
+  of receivers on the network; the user has to check that the picture appears on the right screen.
 - Android asks for consent before every cast, and shows its own indicator while the screen is captured.
 - **Over a normal network the stream is not encrypted**, as in Miracast over Infrastructure without a PIN. Anyone who can
   read traffic on that network can watch. Over Wi-Fi Direct, the link itself is encrypted with WPA2.
